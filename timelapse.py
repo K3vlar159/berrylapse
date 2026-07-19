@@ -2,41 +2,99 @@
 """
 Timelapse capture script for Raspberry Pi Zero W + Arducam IMX219.
 
-NOTE: an earlier picamera2-based JPEG-per-frame approach couldn't keep up
-with the target interval on the Pi Zero W's CPU (~0.7s/frame actual vs a
-0.6s target). This version offloads encoding to the VideoCore GPU via
-rpicam-vid's hardware H.264 encoder instead of capturing individual JPEGs.
+A physical button (GPIO 5 by default) toggles recording:
+short press/release starts a NEW clip if idle, or stops (finalizes) the
+current clip if recording.
 
 Usage:
     python3 timelapse.py
 
-Repackage the recorded clip into an mp4 container at 25fps
+Repackage a clip into an mp4 container at 25fps
 (no re-encoding, just sets playback speed):
-    ffmpeg -r 25 -i clip.h264 -c copy output.mp4
+    ffmpeg -r 25 -i clip_00001.h264 -c copy output.mp4
 """
 
 import os
+import re
+import signal
 import subprocess
 
-OUTPUT_DIR = "/home/k3vlar/timelapse"
+from gpiozero import Button
+
+# ---------- CONFIG ----------
 INTERVAL = 0.5
-FRAMERATE = 1.0 / INTERVAL
+OUTPUT_DIR = "/home/k3vlar/timelapse"
+CLIP_PREFIX = "clip"
+BUTTON_PIN = 5
 RESOLUTION = (1920, 1080)
-BITRATE = 8_000_000  # bits/sec
+BITRATE = 8_000_000  # bits/sec, adjust for quality vs file size
+# -----------------------------
+
+FRAMERATE = 1.0 / INTERVAL
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-outfile = os.path.join(OUTPUT_DIR, "clip.h264")
-cmd = [
-    "rpicam-vid",
-    "-t", "0",
-    "--framerate", f"{FRAMERATE:.4f}",
-    "--width", str(RESOLUTION[0]),
-    "--height", str(RESOLUTION[1]),
-    "--bitrate", str(BITRATE),
-    "-n",
-    "-o", outfile,
-]
+button = Button(BUTTON_PIN, pull_up=True)
 
-print(f"Recording to {outfile} — Ctrl+C to stop.")
-subprocess.run(cmd)
+recording = False
+proc = None  # current rpicam-vid subprocess
+
+
+def next_clip_number():
+    """Find the next unused clip number so we never overwrite an old clip."""
+    existing = os.listdir(OUTPUT_DIR)
+    numbers = [
+        int(m.group())
+        for f in existing
+        if f.startswith(CLIP_PREFIX)
+        for m in [re.search(r"\d+", f)]
+        if m
+    ]
+    return (max(numbers) + 1) if numbers else 1
+
+
+def start_recording():
+    global proc, recording
+    clip_num = next_clip_number()
+    outfile = os.path.join(OUTPUT_DIR, f"{CLIP_PREFIX}_{clip_num:05d}.h264")
+    cmd = [
+        "rpicam-vid",
+        "-t", "0",
+        "--framerate", f"{FRAMERATE:.4f}",
+        "--width", str(RESOLUTION[0]),
+        "--height", str(RESOLUTION[1]),
+        "--bitrate", str(BITRATE),
+        "-n",
+        "-o", outfile,
+    ]
+    print(f"Starting recording: {outfile}")
+    proc = subprocess.Popen(cmd)
+    recording = True
+
+
+def stop_recording():
+    global proc, recording
+    if proc is not None and proc.poll() is None:
+        print("Stopping recording, finalizing clip...")
+        proc.terminate()
+        proc.wait()
+    recording = False
+    print("Clip saved. Ready — press again to start the next clip.")
+
+
+def on_button_released():
+    if recording:
+        stop_recording()
+    else:
+        start_recording()
+
+
+button.when_released = on_button_released
+
+print("Ready. Press the button to start recording a clip, press again to stop.")
+
+try:
+    signal.pause()
+except KeyboardInterrupt:
+    if recording:
+        stop_recording()
