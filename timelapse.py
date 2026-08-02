@@ -2,12 +2,16 @@
 """
 Timelapse capture script for Raspberry Pi Zero W + Arducam IMX219.
 
-A physical button (GPIO 5 by default) toggles recording:
-short press/release starts a NEW clip if idle, or stops (finalizes) the
-current clip if recording.
+Button behavior:
+- Main button (GPIO 5 by default):
+    SHORT press/release  -> toggle recording: start a NEW clip if idle,
+    or stop (finalize) the current clip if recording.
+    LONG press (hold >= HOLD_TIME seconds) -> stop any active recording
+    and safely shut down the Pi.
 
 LED (GPIO 17 by default):
-- ON at LED_BRIGHTNESS once the script is ready to record.
+- ON at LED_BRIGHTNESS once the script has finished starting up and is
+  ready to record.
 - Blinks every LED_BLINK_INTERVAL seconds while a clip is being recorded.
 
 Usage:
@@ -33,6 +37,7 @@ OUTPUT_DIR = "/home/k3vlar/timelapse"
 CLIP_PREFIX = "clip"
 LED_PIN = 17
 BUTTON_PIN = 5
+HOLD_TIME = 2                   # seconds to hold button before shutdown triggers
 RESOLUTION = (1920, 1080)
 BITRATE = 8_000_000             # bits/sec, adjust for quality vs file size
 LED_BLINK_INTERVAL = 4.0        # seconds between LED blinks while recording
@@ -45,9 +50,12 @@ FRAMERATE = 1.0 / INTERVAL
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 status_led = PWMLED(LED_PIN)
-button = Button(BUTTON_PIN, pull_up=True)
+button = Button(BUTTON_PIN, pull_up=True, hold_time=HOLD_TIME)
 
-recording = False
+running = True          # overall program loop (False only on real shutdown/Ctrl+C)
+recording = False       # whether a clip is currently being recorded
+shutdown_requested = False
+held_triggered = False  # guards against a long-hold also firing the short-press toggle
 proc = None              # current rpicam-vid subprocess
 blink_thread = None
 
@@ -99,8 +107,11 @@ def stop_recording():
     global proc, recording
     if proc is not None and proc.poll() is None:
         print("Stopping recording, finalizing clip...")
-        proc.terminate()
-        proc.wait()
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     recording = False
     time.sleep(LED_BLINK_TIME + 0.05)
     status_led.value = LED_BRIGHTNESS
@@ -108,20 +119,47 @@ def stop_recording():
 
 
 def on_button_released():
+    global held_triggered
+    if held_triggered:
+        held_triggered = False
+        return
     if recording:
         stop_recording()
     else:
         start_recording()
 
 
-button.when_released = on_button_released
+def on_button_held():
+    global held_triggered, running, shutdown_requested
+    held_triggered = True
+    shutdown_requested = True
+    running = False
+    print("Long press detected — stopping and shutting down...")
 
-print("Ready. Press the button to start recording a clip, press again to stop.")
+
+button.when_released = on_button_released
+button.when_held = on_button_held
+
+
+def handle_sigterm(signum, frame):
+    global running
+    running = False
+
+
+signal.signal(signal.SIGTERM, handle_sigterm)
+signal.signal(signal.SIGINT, handle_sigterm)
+
+print("Ready. Short-press the button to start recording a clip, "
+      "press again to stop. Hold 2s to shut down.")
 status_led.value = LED_BRIGHTNESS  # solid ON = ready to record
 
 try:
-    signal.pause()
-except KeyboardInterrupt:
+    while running:
+        time.sleep(0.2)
+finally:
     if recording:
         stop_recording()
     status_led.off()
+    print("Exiting.")
+    if shutdown_requested:
+        os.system("sudo shutdown -h now")
