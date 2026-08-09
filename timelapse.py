@@ -8,11 +8,14 @@ Button behavior:
     or stop (finalize) the current clip if recording.
     LONG press (hold >= HOLD_TIME seconds) -> stop any active recording
     and safely shut down the Pi.
+- Photo button (GPIO 27 by default):
+    Takes a single JPEG photo. Only works while NOT recording video
 
 LED (GPIO 17 by default):
 - ON at LED_BRIGHTNESS once the script has finished starting up and is
   ready to record.
 - Blinks every LED_BLINK_INTERVAL seconds while a clip is being recorded.
+- double blink when photo is captured
 
 Usage:
     python3 timelapse.py
@@ -37,12 +40,15 @@ OUTPUT_DIR = "/home/k3vlar/timelapse"
 CLIP_PREFIX = "clip"
 LED_PIN = 17
 BUTTON_PIN = 5
+PHOTO_BUTTON_PIN = 27           # second button — takes a JPEG photo (only when idle)
 HOLD_TIME = 2                   # seconds to hold button before shutdown triggers
 RESOLUTION = (1920, 1080)
 BITRATE = 8_000_000             # bits/sec, adjust for quality vs file size
 LED_BLINK_INTERVAL = 4.0        # seconds between LED blinks while recording
 LED_BLINK_TIME = 0.25
 LED_BRIGHTNESS = 0.1
+PHOTO_LED_BLINK_TIME = 0.1     # LED flash to confirm a photo was taken
+PHOTO_RESOLUTION = (1920, 1080) # full sensor resolution — set None to use rpicam-still's default
 # -----------------------------
 
 FRAMERATE = 1.0 / INTERVAL
@@ -51,6 +57,7 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 status_led = PWMLED(LED_PIN)
 button = Button(BUTTON_PIN, pull_up=True, hold_time=HOLD_TIME)
+photo_button = Button(PHOTO_BUTTON_PIN, pull_up=True)
 
 running = True          # overall program loop (False only on real shutdown/Ctrl+C)
 recording = False       # whether a clip is currently being recorded
@@ -71,6 +78,42 @@ def next_clip_number():
         if m
     ]
     return (max(numbers) + 1) if numbers else 1
+
+
+def next_photo_number():
+    """Find the next unused photo number so we never overwrite an old photo."""
+    existing = os.listdir(OUTPUT_DIR)
+    numbers = [
+        int(m.group())
+        for f in existing
+        if f.startswith("photo")
+        for m in [re.search(r"\d+", f)]
+        if m
+    ]
+    return (max(numbers) + 1) if numbers else 1
+
+
+def take_photo():
+    if recording:
+        print("Photo button ignored — camera is busy recording video.")
+        return
+    photo_num = next_photo_number()
+    outfile = os.path.join(OUTPUT_DIR, f"photo_{photo_num:05d}.jpg")
+    print(f"Taking photo: {outfile}")
+    status_led.off()
+    cmd = ["rpicam-still", "-n", "--immediate", "-o", outfile]
+    if PHOTO_RESOLUTION is not None:
+        cmd += ["--width", str(PHOTO_RESOLUTION[0]),
+                "--height", str(PHOTO_RESOLUTION[1])]
+    subprocess.run(cmd, check=False)
+    # quick double-flash to confirm the photo was saved
+    for _ in range(2):
+        status_led.value = LED_BRIGHTNESS
+        time.sleep(PHOTO_LED_BLINK_TIME)
+        status_led.off()
+        time.sleep(PHOTO_LED_BLINK_TIME)
+    status_led.value = LED_BRIGHTNESS  # back to ready
+    print("Photo saved.")
 
 
 def blink_loop():
@@ -139,6 +182,7 @@ def on_button_held():
 
 button.when_released = on_button_released
 button.when_held = on_button_held
+photo_button.when_released = take_photo
 
 
 def handle_sigterm(signum, frame):
