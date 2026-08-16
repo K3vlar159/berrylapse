@@ -35,7 +35,8 @@ import time
 from gpiozero import PWMLED, Button
 
 # ---------- CONFIG ----------
-INTERVAL = 0.5
+SPEEDUP = 5
+PLAYBACK_FPS = 25
 OUTPUT_DIR = "/home/k3vlar/timelapse"
 CLIP_PREFIX = "clip"
 LED_PIN = 17
@@ -51,6 +52,9 @@ PHOTO_LED_BLINK_TIME = 0.1     # LED flash to confirm a photo was taken
 PHOTO_RESOLUTION = (1920, 1080) # full sensor resolution — set None to use rpicam-still's default
 # -----------------------------
 
+# SPEEDUP = how many real-world seconds of footage are compressed into one
+# playback second, e.g. SPEEDUP=5 at 25fps means 1 captured frame every 0.2s.
+INTERVAL = SPEEDUP / PLAYBACK_FPS
 FRAMERATE = 1.0 / INTERVAL
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
