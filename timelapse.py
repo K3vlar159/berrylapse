@@ -50,6 +50,7 @@ LED_BLINK_TIME = 0.25
 LED_BRIGHTNESS = 0.1
 PHOTO_LED_BLINK_TIME = 0.1     # LED flash to confirm a photo was taken
 PHOTO_RESOLUTION = (1920, 1080) # full sensor resolution — set None to use rpicam-still's default
+DENOISE_MODE = "cdn_hq"         # off / cdn_off / cdn_fast / cdn_hq — runs on the ISP, free on CPU
 # -----------------------------
 
 # SPEEDUP = how many real-world seconds of footage are compressed into one
@@ -140,6 +141,7 @@ def start_recording():
         "--width", str(RESOLUTION[0]),
         "--height", str(RESOLUTION[1]),
         "--bitrate", str(BITRATE),
+        "--denoise", DENOISE_MODE,
         "-n",
         "-o", outfile,
     ]
