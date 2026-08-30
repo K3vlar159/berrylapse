@@ -70,6 +70,7 @@ shutdown_requested = False
 held_triggered = False  # guards against a long-hold also firing the short-press toggle
 proc = None              # current rpicam-vid subprocess
 blink_thread = None
+photo_taking = False    # guards against overlapping photo captures
 
 
 def next_clip_number():
@@ -99,26 +100,33 @@ def next_photo_number():
 
 
 def take_photo():
+    global photo_taking
     if recording:
         print("Photo button ignored — camera is busy recording video.")
         return
-    photo_num = next_photo_number()
-    outfile = os.path.join(OUTPUT_DIR, f"photo_{photo_num:05d}.jpg")
-    print(f"Taking photo: {outfile}")
-    status_led.off()
-    cmd = ["rpicam-still", "-n", "--immediate", "-o", outfile]
-    if PHOTO_RESOLUTION is not None:
-        cmd += ["--width", str(PHOTO_RESOLUTION[0]),
-                "--height", str(PHOTO_RESOLUTION[1])]
-    subprocess.run(cmd, check=False)
-    # quick double-flash to confirm the photo was saved
-    for _ in range(2):
-        status_led.value = LED_BRIGHTNESS
-        time.sleep(PHOTO_LED_BLINK_TIME)
+    if photo_taking:
+        return  # already mid-capture, ignore extra presses
+    photo_taking = True
+    try:
+        photo_num = next_photo_number()
+        outfile = os.path.join(OUTPUT_DIR, f"photo_{photo_num:05d}.jpg")
+        print(f"Taking photo: {outfile}")
         status_led.off()
-        time.sleep(PHOTO_LED_BLINK_TIME)
-    status_led.value = LED_BRIGHTNESS  # back to ready
-    print("Photo saved.")
+        cmd = ["rpicam-still", "-n", "--immediate", "-o", outfile]
+        if PHOTO_RESOLUTION is not None:
+            cmd += ["--width", str(PHOTO_RESOLUTION[0]),
+                    "--height", str(PHOTO_RESOLUTION[1])]
+        subprocess.run(cmd, check=False)
+        # quick double-flash to confirm the photo was saved
+        for _ in range(2):
+            status_led.value = LED_BRIGHTNESS
+            time.sleep(PHOTO_LED_BLINK_TIME)
+            status_led.off()
+            time.sleep(PHOTO_LED_BLINK_TIME)
+        status_led.value = LED_BRIGHTNESS  # back to ready
+        print("Photo saved.")
+    finally:
+        photo_taking = False
 
 
 def blink_loop():
@@ -206,6 +214,10 @@ status_led.value = LED_BRIGHTNESS  # solid ON = ready to record
 try:
     while running:
         time.sleep(0.2)
+        if recording and proc is not None and proc.poll() is not None:
+            print("rpicam-vid exited unexpectedly.")
+            recording = False
+            status_led.value = LED_BRIGHTNESS
 finally:
     if recording:
         stop_recording()
