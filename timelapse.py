@@ -20,17 +20,17 @@ LED (GPIO 17 by default):
 Usage:
     python3 timelapse.py
 
-Repackage a clip into an mp4 container at 25fps
-(no re-encoding, just sets playback speed):
+Rrepackage a clip into an mp4 container at
+25fps (no re-encoding, just sets playback speed):
     ffmpeg -r 25 -i clip_00001.h264 -c copy output.mp4
 """
 
 import os
 import re
+import time
 import signal
 import subprocess
 import threading
-import time
 
 from gpiozero import PWMLED, Button
 
@@ -50,12 +50,10 @@ LED_BLINK_TIME = 0.25
 LED_BRIGHTNESS = 0.1
 PHOTO_LED_BLINK_TIME = 0.1     # LED flash to confirm a photo was taken
 PHOTO_RESOLUTION = (1920, 1080) # full sensor resolution — set None to use rpicam-still's default
-DENOISE_MODE = "cdn_hq"         # off / cdn_off / cdn_fast / cdn_hq — runs on the ISP, free on CPU
+DENOISE_MODE = "cdn_off"         # off / cdn_off / cdn_fast / cdn_hq — runs on the ISP, free on CPU
 # -----------------------------
 
-# SPEEDUP = how many real-world seconds of footage are compressed into one
-# playback second, e.g. SPEEDUP=5 at 25fps means 1 captured frame every 0.2s.
-INTERVAL = SPEEDUP / PLAYBACK_FPS
+INTERVAL = SPEEDUP/PLAYBACK_FPS
 FRAMERATE = 1.0 / INTERVAL
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -170,6 +168,8 @@ def stop_recording():
         except subprocess.TimeoutExpired:
             proc.kill()
     recording = False
+    # blink_loop's own thread will exit on its next check; give it a moment,
+    # then restore solid ON to show we're ready for the next clip
     time.sleep(LED_BLINK_TIME + 0.05)
     status_led.value = LED_BRIGHTNESS
     print("Clip saved. Ready — press again to start the next clip.")
@@ -178,6 +178,8 @@ def stop_recording():
 def on_button_released():
     global held_triggered
     if held_triggered:
+        # this release follows a long hold that already triggered shutdown —
+        # don't also toggle recording
         held_triggered = False
         return
     if recording:
